@@ -1,0 +1,91 @@
+# 버전 태그(v1.2.3)를 push하면 라즈베리파이용(arm64) 앱을 빌드해서 Release에 올린다.
+name: Release (Linux arm64)
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+env:
+  # 장비에서 빌드할 때 쓰던 Flutter 버전과 맞춘다.
+  FLUTTER_VERSION: '3.29.0'
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04-arm
+    # Raspberry Pi OS(Bookworm)와 같은 라이브러리 버전으로 빌드한다.
+    container: debian:bookworm
+
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git unzip xz-utils zip \
+            clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+            libstdc++-12-dev libsecret-1-dev libjsoncpp-dev libglu1-mesa
+
+      - uses: actions/checkout@v4
+
+      # linux arm64용 SDK 압축 파일은 배포되지 않으므로 git으로 받는다.
+      - name: Install Flutter
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git /opt/flutter
+          git config --global --add safe.directory /opt/flutter
+          echo /opt/flutter/bin >> "$GITHUB_PATH"
+
+      - name: Get dependencies
+        run: |
+          flutter config --enable-linux-desktop
+          flutter --version
+          flutter pub get
+
+      - name: Build
+        run: |
+          flutter build linux --release \
+            --build-name="${GITHUB_REF_NAME#v}" \
+            --build-number="$GITHUB_RUN_NUMBER"
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=build/linux/arm64/release/bundle
+          name="mark4_${GITHUB_REF_NAME}_arm64.tar.gz"
+          echo "$GITHUB_REF_NAME" > "$bundle/VERSION"
+          mkdir -p dist
+          tar -C "$bundle" -czf "dist/$name" .
+          (cd dist && sha256sum "$name" > "$name.sha256")
+          # 장비에 처음 한 번 설치할 때 쓰는 스크립트 묶음
+          tar -C packaging -czf dist/mark4-updater.tar.gz linux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag
